@@ -1,7 +1,7 @@
 'use client';
 
 import { ReactNode, useState, useRef, useEffect } from 'react';
-import { X } from 'lucide-react';
+import { X, GripHorizontal } from 'lucide-react';
 import { detectOS, OSPlatform } from '@/utils/detectOS';
 
 export interface DialogAction {
@@ -18,6 +18,7 @@ interface CustomDialogProps {
   actions: DialogAction[];
   onClose: () => void;
   layout?: 'row' | 'col';
+  useOSChrome?: boolean;
 }
 
 export function CustomDialog({
@@ -27,6 +28,7 @@ export function CustomDialog({
   actions,
   onClose,
   layout = 'row',
+  useOSChrome = true,
 }: CustomDialogProps) {
   const [os, setOs] = useState<OSPlatform>('apple');
   const [offset, setOffset] = useState({ x: 0, y: 0 });
@@ -80,6 +82,8 @@ export function CustomDialog({
 
   if (!isOpen) return null;
 
+  const effectiveChrome = useOSChrome ? os : 'unified';
+
   const startMouseDrag = (e: React.MouseEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button')) return;
     setIsDragging(true);
@@ -114,6 +118,13 @@ export function CustomDialog({
     }
   };
 
+  const containerStyle =
+    effectiveChrome === 'apple'
+      ? 'rounded-[20px] bg-slate-900/95 backdrop-blur-xl border border-slate-700/80'
+      : effectiveChrome === 'windows'
+      ? 'rounded-xl bg-gradient-to-br from-slate-800 via-slate-900 to-cyan-950 backdrop-blur-2xl border border-slate-700/70'
+      : 'rounded-2xl bg-slate-900 border border-slate-700';
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm"
@@ -125,13 +136,12 @@ export function CustomDialog({
           WebkitTransform: `translate3d(${offset.x}px, ${offset.y}px, 0)`,
         }}
         onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-sm overflow-hidden shadow-2xl ${
-          os === 'apple'
-            ? 'rounded-[20px] bg-slate-900/95 backdrop-blur-xl border border-slate-700/80'
-            : 'rounded-xl bg-gradient-to-br from-slate-800 via-slate-900 to-cyan-950 backdrop-blur-2xl border border-slate-700/70'
-        } ${isDragging ? 'ring-2 ring-cyan-400/60' : ''}`}
+        className={`w-full max-w-sm overflow-hidden shadow-2xl ${containerStyle} ${
+          isDragging ? 'ring-2 ring-cyan-400/60' : ''
+        }`}
       >
-        {os === 'apple' ? (
+        {/* タイトルバー分岐 */}
+        {effectiveChrome === 'apple' && (
           <div
             onMouseDown={startMouseDrag}
             onTouchStart={startTouchDrag}
@@ -163,7 +173,9 @@ export function CustomDialog({
               </h3>
             </div>
           </div>
-        ) : (
+        )}
+
+        {effectiveChrome === 'windows' && (
           <div
             onMouseDown={startMouseDrag}
             onTouchStart={startTouchDrag}
@@ -189,6 +201,35 @@ export function CustomDialog({
           </div>
         )}
 
+        {effectiveChrome === 'unified' && (
+          <div
+            onMouseDown={startMouseDrag}
+            onTouchStart={startTouchDrag}
+            onDoubleClick={() => setOffset({ x: 0, y: 0 })}
+            className="flex items-center justify-between px-4 py-3 bg-slate-800 border-b border-slate-700 cursor-grab active:cursor-grabbing select-none touch-none"
+          >
+            <div className="flex items-center gap-2 pointer-events-none">
+              <span className="bg-cyan-500 text-slate-950 font-black px-1.5 py-0.5 rounded text-[10px]">
+                CB
+              </span>
+              <h3 className="text-sm font-bold text-white truncate max-w-[180px]">
+                {title}
+              </h3>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <GripHorizontal className="w-4 h-4 text-slate-500" />
+              <button
+                onClick={onClose}
+                aria-label="Close"
+                className="text-slate-400 hover:text-white p-1 rounded-lg transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* コンテンツ本体 */}
         <div className="p-5 space-y-5">
           <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-line">
             {description}
@@ -204,7 +245,7 @@ export function CustomDialog({
                 key={index}
                 onClick={action.onClick}
                 className={`px-4 py-2.5 text-sm flex items-center justify-center gap-2 transition ${
-                  os === 'apple' ? 'rounded-xl' : 'rounded-md'
+                  effectiveChrome === 'apple' ? 'rounded-xl' : 'rounded-md'
                 } ${layout === 'col' ? 'w-full' : ''} ${getButtonStyle(
                   action.variant
                 )}`}
