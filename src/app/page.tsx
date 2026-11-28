@@ -2,34 +2,74 @@
 
 import { useState, useEffect } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db, getInitialLocale, saveLocaleSetting, CalculationHistory } from '@/db/db';
+import {
+  db,
+  getInitialLocale,
+  saveLocaleSetting,
+  loadAppConfig,
+  saveAppConfigItem,
+  resetAppConfig,
+  DEFAULT_APP_CONFIG,
+  AppConfig,
+  CalculationHistory,
+} from '@/db/db';
 import { convertKcalToData, DataUnit } from '@/utils/converter';
 import { t, Locale } from '@/utils/i18n';
 import { CustomDialog } from '@/components/CustomDialog';
-import { History, Share2, Trash2, Globe } from 'lucide-react';
+import { SettingsModal } from '@/components/SettingsModal';
+import { History, Share2, Trash2, Globe, Settings } from 'lucide-react';
 
 const UNITS: DataUnit[] = ['KB', 'MB', 'GB', 'TB', 'PB', 'EB', 'ZB', 'YB', 'RB', 'QB'];
 
 export default function Home() {
   const [locale, setLocale] = useState<Locale>('ja');
+  const [appConfig, setAppConfig] = useState<AppConfig>(DEFAULT_APP_CONFIG);
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(true);
   const [isLoaded, setIsLoaded] = useState<boolean>(false);
+
   const [kcalInput, setKcalInput] = useState<string>('500');
   const [selectedUnit, setSelectedUnit] = useState<DataUnit>('GB');
 
   const [deleteTarget, setDeleteTarget] = useState<CalculationHistory | null>(null);
   const [isSavedDialogOpen, setIsSavedDialogOpen] = useState<boolean>(false);
+  const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
 
+  // 初期ロード：言語・AppConfig・システムテーマ監視
   useEffect(() => {
-    getInitialLocale().then((detectedLocale) => {
+    Promise.all([getInitialLocale(), loadAppConfig()]).then(([detectedLocale, cfg]) => {
       setLocale(detectedLocale);
+      setAppConfig(cfg);
       setIsLoaded(true);
     });
+
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      setSystemPrefersDark(mq.matches);
+      const listener = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+      if (mq.addEventListener) {
+        mq.addEventListener('change', listener);
+        return () => mq.removeEventListener('change', listener);
+      }
+    }
   }, []);
 
   const handleToggleLocale = async () => {
     const nextLocale: Locale = locale === 'ja' ? 'en' : 'ja';
     setLocale(nextLocale);
     await saveLocaleSetting(nextLocale);
+  };
+
+  const handleUpdateConfig = async <K extends keyof AppConfig>(
+    key: K,
+    value: AppConfig[K]
+  ) => {
+    setAppConfig((prev) => ({ ...prev, [key]: value }));
+    await saveAppConfigItem(key, value);
+  };
+
+  const handleResetConfig = async () => {
+    const reset = await resetAppConfig();
+    setAppConfig(reset);
   };
 
   const histories = useLiveQuery(() =>
@@ -39,6 +79,7 @@ export default function Home() {
   const numericKcal = parseFloat(kcalInput) || 0;
   const convertedResult = convertKcalToData(numericKcal, selectedUnit);
 
+  // 保存実行（カスタムダイアログ or 標準alert 分岐）
   const handleSaveHistory = async () => {
     if (numericKcal <= 0) return;
     await db.history.add({
@@ -47,7 +88,30 @@ export default function Home() {
       result: convertedResult,
       createdAt: new Date(),
     });
-    setIsSavedDialogOpen(true);
+
+    if (appConfig['calbyte.appconfig.systems.usecustomMsgBoxes']) {
+      setIsSavedDialogOpen(true);
+    } else {
+      window.alert(t(locale, 'dialog_saved_desc'));
+    }
+  };
+
+  // 削除要求（カスタムダイアログ or 標準confirm 分岐）
+  const handleRequestDelete = async (item: CalculationHistory) => {
+    if (appConfig['calbyte.appconfig.systems.usecustomMsgBoxes']) {
+      setDeleteTarget(item);
+    } else {
+      const ok = window.confirm(
+        t(locale, 'dialog_delete_desc', {
+          kcal: item.kcal,
+          result: item.result,
+          unit: item.unit,
+        })
+      );
+      if (ok && item.id) {
+        await db.history.delete(item.id);
+      }
+    }
   };
 
   const confirmDeleteHistory = async () => {
@@ -65,20 +129,93 @@ export default function Home() {
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
+  // 有効なテーマの解決
+  const rawTheme = appConfig['calbyte.appconfig.chrome.Theme'];
+  const effectiveTheme: 'dark' | 'light' | 'contrast' =
+    rawTheme === 'system' ? (systemPrefersDark ? 'dark' : 'light') : rawTheme;
+
+  const themeStyles = {
+    dark: {
+      main: 'bg-slate-950 text-slate-100',
+      topBtn: 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300',
+      title: 'text-white',
+      subText: 'text-slate-400',
+      card: 'bg-slate-900 border-slate-800 shadow-xl',
+      input: 'bg-slate-800 border-slate-700 text-white focus:border-cyan-500',
+      unitIdle: 'bg-slate-800 text-slate-300 hover:bg-slate-700',
+      unitActive: 'bg-cyan-500 text-slate-950 shadow-lg shadow-cyan-500/30',
+      resultBox: 'bg-slate-950 border-slate-800',
+      resultVal: 'text-cyan-400',
+      saveBtn: 'bg-slate-800 hover:bg-slate-700 text-white',
+      historyItem: 'bg-slate-800/60 border-slate-800',
+    },
+    light: {
+      main: 'bg-slate-100 text-slate-900',
+      topBtn: 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700 shadow-sm',
+      title: 'text-slate-900',
+      subText: 'text-slate-600',
+      card: 'bg-white border-slate-200 shadow-lg',
+      input: 'bg-slate-50 border-slate-300 text-slate-900 focus:border-cyan-600',
+      unitIdle: 'bg-slate-100 text-slate-700 hover:bg-slate-200',
+      unitActive: 'bg-cyan-600 text-white shadow-md shadow-cyan-600/20',
+      resultBox: 'bg-slate-50 border-slate-200',
+      resultVal: 'text-cyan-600',
+      saveBtn: 'bg-slate-200 hover:bg-slate-300 text-slate-900',
+      historyItem: 'bg-slate-50 border-slate-200',
+    },
+    contrast: {
+      main: 'bg-black text-white',
+      topBtn: 'bg-black hover:bg-neutral-900 border-2 border-yellow-400 text-yellow-300',
+      title: 'text-white',
+      subText: 'text-yellow-300',
+      card: 'bg-black border-2 border-white',
+      input: 'bg-black border-2 border-yellow-400 text-yellow-300 focus:border-cyan-400',
+      unitIdle: 'bg-black border border-white text-white hover:bg-neutral-900',
+      unitActive: 'bg-yellow-400 text-black border-2 border-yellow-400',
+      resultBox: 'bg-black border-2 border-cyan-400',
+      resultVal: 'text-yellow-300',
+      saveBtn: 'bg-black border-2 border-white text-white hover:bg-neutral-900',
+      historyItem: 'bg-black border border-white',
+    },
+  }[effectiveTheme];
+
   if (!isLoaded) {
     return <main className="min-h-screen bg-slate-950" />;
   }
 
   return (
-    <main className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-8 flex flex-col items-center">
+    <main
+      className={`min-h-screen p-4 md:p-8 flex flex-col items-center transition-colors duration-200 ${themeStyles.main}`}
+    >
+      {/* ブルーライト削減モード オーバーレイ */}
+      {appConfig['calbyte.appconfig.chrome.usebluelightlessmode'] && (
+        <div
+          aria-hidden="true"
+          style={{
+            backgroundColor: `rgba(255, 160, 40, ${
+              (appConfig['calbyte.appconfig.chrome.bluelightStrength'] / 100) * 0.45
+            })`,
+          }}
+          className="fixed inset-0 z-[100] pointer-events-none mix-blend-multiply transition-colors duration-150"
+        />
+      )}
+
       <div className="w-full max-w-md space-y-6">
-        {/* 言語切り替えバー */}
-        <div className="flex justify-end">
+        {/* トップバー：設定ボタン ＆ 言語切り替えボタン */}
+        <div className="flex items-center justify-between">
+          <button
+            onClick={() => setIsSettingsOpen(true)}
+            className={`flex items-center gap-1.5 border px-3 py-1.5 rounded-full text-xs font-bold transition ${themeStyles.topBtn}`}
+          >
+            <Settings className="w-3.5 h-3.5 text-cyan-500" />
+            {t(locale, 'settings_btn')}
+          </button>
+
           <button
             onClick={handleToggleLocale}
-            className="flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 px-3 py-1.5 rounded-full text-xs font-bold text-slate-300 transition"
+            className={`flex items-center gap-1.5 border px-3 py-1.5 rounded-full text-xs font-bold transition ${themeStyles.topBtn}`}
           >
-            <Globe className="w-3.5 h-3.5 text-cyan-400" />
+            <Globe className="w-3.5 h-3.5 text-cyan-500" />
             {locale === 'ja' ? '日本語 → EN' : 'English → JP'}
           </button>
         </div>
@@ -89,17 +226,17 @@ export default function Home() {
             <span className="bg-gradient-to-tr from-cyan-500 to-blue-500 text-slate-950 font-black px-2.5 py-1 rounded-lg text-sm tracking-wider shadow-md shadow-cyan-500/20">
               CB
             </span>
-            <h1 className="text-2xl font-extrabold tracking-tight text-white">
-              Cal<span className="text-cyan-400">Byete</span>
+            <h1 className={`text-2xl font-extrabold tracking-tight ${themeStyles.title}`}>
+              Cal<span className="text-cyan-500">Byete</span>
             </h1>
           </div>
-          <p className="text-xs text-slate-400">{t(locale, 'subtitle')}</p>
+          <p className={`text-xs ${themeStyles.subText}`}>{t(locale, 'subtitle')}</p>
         </header>
 
         {/* 計算カード */}
-        <section className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-5">
+        <section className={`border rounded-2xl p-6 space-y-5 ${themeStyles.card}`}>
           <div>
-            <label className="block text-sm text-slate-400 mb-1">
+            <label className={`block text-sm mb-1 ${themeStyles.subText}`}>
               {t(locale, 'kcal_label')}
             </label>
             <input
@@ -109,12 +246,12 @@ export default function Home() {
               value={kcalInput}
               onChange={(e) => setKcalInput(e.target.value)}
               placeholder={t(locale, 'kcal_placeholder')}
-              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-4 py-3 text-xl font-mono focus:outline-none focus:border-cyan-500"
+              className={`w-full border rounded-lg px-4 py-3 text-xl font-mono focus:outline-none ${themeStyles.input}`}
             />
           </div>
 
           <div>
-            <label className="block text-sm text-slate-400 mb-2">
+            <label className={`block text-sm mb-2 ${themeStyles.subText}`}>
               {t(locale, 'unit_label')}
             </label>
             <div className="grid grid-cols-5 gap-2">
@@ -123,142 +260,107 @@ export default function Home() {
                   key={unit}
                   onClick={() => setSelectedUnit(unit)}
                   className={`py-2 rounded-lg text-sm font-bold transition ${
-                    selectedUnit === unit
-                      ? 'bg-cyan-500 text-slate-950 shadow-lg shadow-cyan-500/30'
-                      : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                  }`}
-                >
-                  {unit}
-                </button>
-              ))}
-            </div>
-          </div>
+                    selectedUnit === unit? themeStyles.unitActive
+: themeStyles.unitIdle
+}`}
+>
+{unit}
 
-          <div className="bg-slate-950 rounded-xl p-4 border border-slate-800 text-center">
-            <p className="text-xs text-slate-500 mb-1">{t(locale, 'result_label')}</p>
-            <div className="text-2xl font-mono font-bold text-cyan-400 break-all">
-              {convertedResult}{' '}
-              <span className="text-base text-slate-300">{selectedUnit}</span>
-            </div>
-          </div>
+))}
 
-          <div className="flex gap-3">
-            <button
-              onClick={handleSaveHistory}
-              className="flex-1 bg-slate-800 hover:bg-slate-700 text-white font-semibold py-3 rounded-xl transition"
-            >
-              {t(locale, 'save_btn')}
-            </button>
-            <button
-              onClick={() => handleShareX(numericKcal, convertedResult, selectedUnit)}
-              className="flex-1 bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold py-3 rounded-xl flex items-center justify-center gap-2 transition"
-            >
-              <Share2 className="w-4 h-4" />
-              {t(locale, 'share_btn')}
-            </button>
-          </div>
-        </section>
+<div className={rounded-xl p-4 border text-center ${themeStyles.resultBox}}>
+{t(locale, 'result_label')}
+<div className={text-2xl font-mono font-bold break-all ${themeStyles.resultVal}}>
+{convertedResult}{' '}
+{selectedUnit}
 
-        {/* 履歴セクション */}
-        <section className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold flex items-center gap-2 text-slate-300">
-              <History className="w-4 h-4 text-cyan-400" />
-              {t(locale, 'history_title')}
-            </h2>
-            <span className="text-xs text-slate-500">
-              {histories?.length ?? 0} {t(locale, 'history_count')}
-            </span>
-          </div>
+<button
+onClick={handleSaveHistory}
+className={flex-1 font-semibold py-3 rounded-xl transition ${themeStyles.saveBtn}}
+>
+{t(locale, 'save_btn')}
 
-          {!histories || histories.length === 0 ? (
-            <p className="text-center text-xs text-slate-500 py-4">
-              {t(locale, 'history_empty')}
-            </p>
-          ) : (
-            <ul className="space-y-2 max-h-64 overflow-y-auto pr-1">
-              {histories.map((item) => (
-                <li
-                  key={item.id}
-                  className="flex items-center justify-between bg-slate-800/60 p-3 rounded-lg border border-slate-800 text-sm"
-                >
-                  <div>
-                    <span className="text-slate-400">{item.kcal} kcal</span>
-                    <span className="mx-2 text-slate-600">→</span>
-                    <span className="font-mono font-bold text-cyan-300">
-                      {item.result} {item.unit}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => handleShareX(item.kcal, item.result, item.unit)}
-                      className="text-slate-400 hover:text-sky-400 p-1"
-                    >
-                      <Share2 className="w-4 h-4" />
-                    </button>
-                    <button
-                      onClick={() => setDeleteTarget(item)}
-                      className="text-slate-400 hover:text-rose-400 p-1"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
+<button
+onClick={() => handleShareX(numericKcal, convertedResult, selectedUnit)}
+className="flex-1 bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold py-3 rounded-xl flex items-center justify-center gap-2 transition"
+>
 
-      {/* 保存完了ダイアログ */}
-      <CustomDialog
-        isOpen={isSavedDialogOpen}
-        title={t(locale, 'dialog_saved_title')}
-        description={t(locale, 'dialog_saved_desc')}
-        onClose={() => setIsSavedDialogOpen(false)}
-        actions={[
-          {
-            label: t(locale, 'dialog_close'),
-            variant: 'secondary',
-            onClick: () => setIsSavedDialogOpen(false),
-          },
-          {
-            label: t(locale, 'dialog_share_now'),
-            variant: 'sky',
-            icon: <Share2 className="w-4 h-4" />,
-            onClick: () => {
-              setIsSavedDialogOpen(false);
-              handleShareX(numericKcal, convertedResult, selectedUnit);
-            },
-          },
-        ]}
-      />
+{t(locale, 'share_btn')}
 
-      {/* 削除確認ダイアログ */}
-      <CustomDialog
-        isOpen={deleteTarget !== null}
-        layout="col"
-        title={t(locale, 'dialog_delete_title')}
-        description={
-          deleteTarget
-            ? t(locale, 'dialog_delete_desc', {
-                kcal: deleteTarget.kcal,
-                result: deleteTarget.result,
-                unit: deleteTarget.unit,
-              })
-            : ''
-        }
-        onClose={() => setDeleteTarget(null)}
-        actions={[
-          {
-            label: t(locale, 'dialog_confirm_delete'),
-            variant: 'danger',
-            icon: <Trash2 className="w-4 h-4" />,
-            onClick: confirmDeleteHistory,
-          },
-          {
-            label: t(locale, 'dialog_clear_all'),
-            variant: 'danger',
+{/* 履歴セクション */}
+{t(locale, 'history_title')}
+
+<span className={text-xs ${themeStyles.subText}}>
+{histories?.length ?? 0} {t(locale, 'history_count')}
+
+{!histories || histories.length === 0 ? (
+{t(locale, 'history_empty')}
+) : (
+{histories.map((item) => ())}
+)}
+{/* 設定モーダル */}
+<SettingsModal
+isOpen={isSettingsOpen}
+locale={locale}
+config={appConfig}
+onUpdate={handleUpdateConfig}
+onReset={handleResetConfig}
+onClose={() => setIsSettingsOpen(false)}
+/>
+{/* 保存完了ダイアログ */}
+<CustomDialog
+isOpen={isSavedDialogOpen}
+useOSChrome={
+appConfig['calbyte.appconfig.chrome.UseAnotherOSDetectChangeMsgBoxesChrome']
+}
+title={t(locale, 'dialog_saved_title')}
+description={t(locale, 'dialog_saved_desc')}
+onClose={() => setIsSavedDialogOpen(false)}
+actions={[
+{
+label: t(locale, 'dialog_close'),
+variant: 'secondary',
+onClick: () => setIsSavedDialogOpen(false),
+},
+{
+label: t(locale, 'dialog_share_now'),
+variant: 'sky',
+icon: ,
+onClick: () => {
+setIsSavedDialogOpen(false);
+handleShareX(numericKcal, convertedResult, selectedUnit);
+},
+},
+]}
+/>
+{/* 削除確認ダイアログ */}
+<CustomDialog
+isOpen={deleteTarget !== null}
+layout="col"
+useOSChrome={
+appConfig['calbyte.appconfig.chrome.UseAnotherOSDetectChangeMsgBoxesChrome']
+}
+title={t(locale, 'dialog_delete_title')}
+description={
+deleteTarget
+? t(locale, 'dialog_delete_desc', {
+kcal: deleteTarget.kcal,
+result: deleteTarget.result,
+unit: deleteTarget.unit,
+})
+: ''
+}
+onClose={() => setDeleteTarget(null)}
+actions={[
+{
+label: t(locale, 'dialog_confirm_delete'),
+variant: 'danger',
+icon: ,
+onClick: confirmDeleteHistory,
+},
+{
+label: t(locale, 'dialog_clear_all'),
+variant: 'danger',
 onClick: async () => {
 await db.history.clear();
 setDeleteTarget(null);
@@ -270,7 +372,6 @@ variant: 'secondary',
 onClick: () => setDeleteTarget(null),
 },
 ]}
-        
 />
 
 );
